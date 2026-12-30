@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { loadStripe } from "@stripe/stripe-js";
 import { Elements, PaymentElement, useElements, useStripe } from "@stripe/react-stripe-js";
 import { useCart } from "@/lib/cart";
 import { formatMoney } from "@/lib/format";
 import { computeTotals, getDeliveryTier, normalizeZip, type FulfillmentMethod, type PaymentMethod, type PricedLine, type Totals } from "@/lib/order";
 import { saveOrderSummary, type OrderSummary } from "@/lib/order-summary";
+import { clearRememberedCustomer, loadRememberedCustomer, stashCustomerDetails } from "@/lib/remembered-customer";
 import { productImage } from "@/data/products";
 import { ProductImage } from "@/components/ProductImage";
 import { DELIVERY_SCHEDULE, DELIVERY_TIERS, PICKUP, SHIPPING } from "@/config/fulfillment";
@@ -40,6 +41,24 @@ export default function CheckoutPage() {
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [cardSession, setCardSession] = useState<{ clientSecret: string; summary: OrderSummary } | null>(null);
+  const [welcomeBack, setWelcomeBack] = useState(false);
+
+  // Returning customer on this device: prefill from their last order.
+  useEffect(() => {
+    const saved = loadRememberedCustomer();
+    if (!saved) return;
+    const { method: savedMethod, ...details } = saved;
+    setForm((f) => ({ ...f, ...details }));
+    setMethod(savedMethod);
+    setWelcomeBack(true);
+  }, []);
+
+  function forgetDetails() {
+    clearRememberedCustomer();
+    setForm(emptyForm);
+    setMethod("shipping");
+    setWelcomeBack(false);
+  }
 
   const set = (k: keyof Form) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     setForm((f) => ({ ...f, [k]: e.target.value }));
@@ -73,6 +92,20 @@ export default function CheckoutPage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Something went wrong.");
+
+      // Remember these details on this device once the order completes
+      // (promoted on the confirmation page, discarded if payment fails).
+      stashCustomerDetails({
+        name: form.name,
+        email: form.email,
+        phone: form.phone,
+        line1: form.line1,
+        line2: form.line2,
+        city: form.city,
+        state: form.state,
+        zip: form.zip,
+        method,
+      });
 
       const summary: OrderSummary = {
         orderId: data.orderId,
@@ -115,6 +148,14 @@ export default function CheckoutPage() {
         <div>
           <form onSubmit={submit}>
             <fieldset disabled={locked} style={{ border: 0, padding: 0, margin: 0 }}>
+              {welcomeBack && (
+                <p className="muted small" style={{ marginTop: 0 }}>
+                  Welcome back. We filled this in from your last order on this device.{" "}
+                  <button type="button" className="line__remove" style={{ marginTop: 0 }} onClick={forgetDetails}>
+                    Clear
+                  </button>
+                </p>
+              )}
               <h2>Contact</h2>
               <div className="form-grid">
                 <div className="field full">
@@ -268,7 +309,11 @@ export default function CheckoutPage() {
                   },
                 }}
               >
-                <CardPayment summary={cardSession.summary} onBack={() => setCardSession(null)} />
+                <CardPayment
+                  summary={cardSession.summary}
+                  billing={{ name: form.name, email: form.email, phone: form.phone }}
+                  onBack={() => setCardSession(null)}
+                />
               </Elements>
             </div>
           )}
@@ -306,7 +351,15 @@ export default function CheckoutPage() {
   );
 }
 
-function CardPayment({ summary, onBack }: { summary: OrderSummary; onBack: () => void }) {
+function CardPayment({
+  summary,
+  billing,
+  onBack,
+}: {
+  summary: OrderSummary;
+  billing: { name: string; email: string; phone: string };
+  onBack: () => void;
+}) {
   const stripe = useStripe();
   const elements = useElements();
   const [error, setError] = useState<string | null>(null);
@@ -332,7 +385,9 @@ function CardPayment({ summary, onBack }: { summary: OrderSummary; onBack: () =>
   return (
     <div>
       <span className="option-label">Card details</span>
-      <PaymentElement options={{ layout: "tabs" }} />
+      {/* Billing details prefilled from the form above, so Link recognizes
+          returning customers by email and wallets open ready to pay. */}
+      <PaymentElement options={{ layout: "tabs", defaultValues: { billingDetails: billing } }} />
       {error && <p className="error" role="alert" style={{ marginTop: 14 }}>{error}</p>}
       <button className="btn btn--gold btn--block" style={{ marginTop: 20 }} onClick={pay} disabled={!stripe || busy}>
         {busy ? "Processing…" : `Pay ${formatMoney(summary.totals.totalCents)}`}

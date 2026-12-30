@@ -6,6 +6,7 @@ import { Suspense, useEffect, useState } from "react";
 import { useCart } from "@/lib/cart";
 import { formatMoney } from "@/lib/format";
 import { loadOrderSummary, type OrderSummary } from "@/lib/order-summary";
+import { discardStashedCustomer, promoteStashedCustomer } from "@/lib/remembered-customer";
 import { PICKUP, DELIVERY_SCHEDULE, SHIPPING } from "@/config/fulfillment";
 
 function Confirmation() {
@@ -27,6 +28,13 @@ function Confirmation() {
   useEffect(() => {
     if (hydrated && !cardFailed) clear();
   }, [hydrated, cardFailed, clear]);
+
+  // Order went through: remember the customer's details on this device so
+  // their next checkout starts prefilled. A failed card discards the stash.
+  useEffect(() => {
+    if (cardFailed) discardStashedCustomer();
+    else if (summary && summary.orderId === orderId) promoteStashedCustomer();
+  }, [cardFailed, summary, orderId]);
 
   if (!loaded) return null;
 
